@@ -15,11 +15,8 @@ public sealed class RegisterValidationFilter : IEndpointFilter
             errors["name"] = ["Informe um nome com até 120 caracteres, sem o caractere NUL."];
         if (!IsValidEmail(request.Email))
             errors["email"] = ["Informe um e-mail válido com até 200 caracteres, sem nome de exibição."];
-        if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length is < 8 or > 128)
-            errors["password"] = ["Informe uma senha de 8 a 128 caracteres que não seja composta apenas por espaços."];
         if (errors.Count > 0)
             return ValueTask.FromResult<object?>(Results.ValidationProblem(errors));
-        // Normalize identifiers only; preserve the exact password supplied.
         context.Arguments[0] = request with
         {
             Name = request.Name!.Trim(),
@@ -28,7 +25,7 @@ public sealed class RegisterValidationFilter : IEndpointFilter
         return next(context);
     }
 
-    private static bool IsValidEmail(string? value)
+    internal static bool IsValidEmail(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 200) return false;
         var email = value.Trim();

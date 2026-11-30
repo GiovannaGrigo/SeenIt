@@ -1,8 +1,12 @@
 try
 {
-    if (args.Contains("--postgres-only")) await PostgresIntegrityChecks.RunAsync();
+    if (args.Contains("--activation-postgres")) await AccountActivationChecks.RunAsync(postgres: true);
+    else if (args.Contains("--postgres-only")) await PostgresIntegrityChecks.RunAsync();
     else
     {
+        await ResendConfirmationSenderChecks.RunAsync();
+        await AccountActivationChecks.ConfigurationAsync();
+        await AccountActivationChecks.RunAsync();
         await CatalogResilienceChecks.RunAsync();
         await DataIntegrityChecks.RunAsync();
         await RegistrationIntegrationChecks.RunAsync();

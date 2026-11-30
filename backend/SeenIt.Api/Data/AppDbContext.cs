@@ -6,6 +6,7 @@ namespace SeenIt.Api.Data;
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<EmailConfirmation> EmailConfirmations => Set<EmailConfirmation>();
     public DbSet<UserSeries> UserSeries => Set<UserSeries>();
     public DbSet<EpisodioAssistido> EpisodiosAssistidos => Set<EpisodioAssistido>();
     public DbSet<EpisodioAssistidoSentimento> EpisodiosAssistidosSentimentos => Set<EpisodioAssistidoSentimento>();
@@ -14,11 +15,25 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     {
         modelBuilder.Entity<User>(entity =>
         {
+            entity.ToTable(table => table.HasCheckConstraint("CK_Users_EmailVerificationState",
+                """
+                ("EmailVerificationState" = 0 AND "EmailVerifiedAtUtc" IS NULL) OR
+                ("EmailVerificationState" = 1 AND "EmailVerifiedAtUtc" IS NULL AND "PasswordHash" = '') OR
+                ("EmailVerificationState" = 2 AND "EmailVerifiedAtUtc" IS NOT NULL AND "PasswordHash" <> '')
+                """));
+            entity.Property(x => x.EmailVerificationState).HasDefaultValue(EmailVerificationState.Legacy);
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
             entity.Property(x => x.Email).HasMaxLength(200).IsRequired();
             entity.HasIndex(x => x.Email).IsUnique();
             entity.Property(x => x.AvatarFileName).HasMaxLength(200);
+        });
+
+        modelBuilder.Entity<EmailConfirmation>(entity =>
+        {
+            entity.HasKey(x => x.Hash);
+            entity.Property(x => x.Hash).HasMaxLength(64);
+            entity.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<UserSeries>(entity =>

@@ -50,14 +50,22 @@ export class AuthService {
       .pipe(tap((response) => this.saveSession(response)));
   }
 
-  register(name: string, email: string, password: string) {
-    return this.http
-      .post<AuthResponse>(`${this.apiUrl}/register`, {
-        name,
-        email,
-        password,
-      }, { context: localErrorContext() })
-      .pipe(tap((response) => this.saveSession(response)));
+  register(name: string, email: string) {
+    return this.http.post<{ message: string }>(
+      `${this.apiUrl}/register`, { name, email }, { context: localErrorContext() },
+    );
+  }
+
+  resendConfirmation(email: string) {
+    return this.http.post<{ message: string }>(
+      `${this.apiUrl}/resend-confirmation`, { email }, { context: localErrorContext() },
+    );
+  }
+
+  activateAccount(token: string, password: string) {
+    return this.http.post<void>(
+      `${this.apiUrl}/activate`, { token, password }, { context: localErrorContext() },
+    );
   }
 
   updateUser(changes: Partial<User>): void {
@@ -86,17 +94,12 @@ export class AuthService {
   }
 
   private saveSession(response: AuthResponse): void {
-    console.log("User recebido:", response.user);
-    console.log("Avatar recebido:", response.user.avatarUrl);
-
     localStorage.setItem(this.tokenKey, response.token);
 
     localStorage.setItem(this.userKey, JSON.stringify(response.user));
 
     this.tokenSignal.set(response.token);
     this.userSignal.set(response.user);
-
-    console.log("User no signal:", this.userSignal());
   }
 
   private readUser(): User | null {

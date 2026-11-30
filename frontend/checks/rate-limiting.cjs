@@ -16,6 +16,10 @@ const rx = require('rxjs');
   const providers = new Map();
   const tokens = Object.fromEntries(['DestroyRef', 'HttpClient', 'Router', 'AuthService', 'ThemeService', 'NotificationService', 'SeriesService', 'ProfileService', 'EpisodioAssistidoService'].map(name => [name, class { static tokenName = name; }]));
   const cache = new Map();
+  const consoleCalls = [];
+  const isolatedConsole = Object.fromEntries(
+    ['log', 'debug', 'info', 'warn', 'error'].map(level => [level, (...args) => consoleCalls.push(args)]),
+  );
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
   function load(relative) {
     const filename = path.resolve(__dirname, '../src/app', relative);
@@ -23,7 +27,7 @@ const rx = require('rxjs');
     const exports = {};
     cache.set(filename, exports);
     const context = {
-      exports, localStorage: storage, console, Map, Set, Intl,
+      exports, localStorage: storage, console: isolatedConsole, Map, Set, Intl,
       require: name => {
         if (name === '@angular/core') return {
           ...core, Component: () => value => value, Injectable: () => value => value,
@@ -118,8 +122,88 @@ const rx = require('rxjs');
   const auth = new AuthService({ post: (url, body, opts) => { options = opts; return rx.throwError(() => failure(429)); } });
   auth.login('local@example.com', 'password').subscribe({ error() {} });
   assert.equal(options.context.get(errors.HANDLE_ERROR_LOCALLY), true);
-  auth.register('Local', 'local@example.com', 'password').subscribe({ error() {} });
+  auth.register('Local', 'local@example.com').subscribe({ error() {} });
   assert.equal(options.context.get(errors.HANDLE_ERROR_LOCALLY), true);
+
+  const { RegisterComponent } = load('pages/register/register.component.ts');
+  const { EmailActivationComponent } = load('pages/email-activation/email-activation.component.ts');
+  const syntheticUser = {
+    id: 'synthetic-id', name: 'Synthetic Profile', email: 'local@example.com',
+    avatarUrl: 'https://example.invalid/avatar.webp',
+  };
+  const session = { token: 'synthetic-session-token', user: syntheticUser };
+  const requests = [];
+  let result = rx.throwError(() => failure(400));
+  const sessionAuth = new AuthService({
+    post: (url, body) => {
+      if (url.endsWith('/login')) return rx.of(session);
+      requests.push({ endpoint: url.split('/').at(-1), body });
+      return result;
+    },
+  });
+  const formBuilder = new forms.FormBuilder();
+  const registration = new RegisterComponent(formBuilder, sessionAuth, {
+    snapshot: { queryParamMap: new Map() },
+  });
+  registration.submit();
+  assert.equal(requests.length, 0);
+  registration.form.setValue({ name: syntheticUser.name, email: syntheticUser.email });
+  registration.submit();
+  assert.equal(registration.error(), errors.httpErrorMessage(failure(400)));
+  assert.equal(registration.loading(), false);
+  result = rx.of({ message: 'Generic' });
+  registration.submit();
+  assert.equal(registration.submitted(), true);
+  assert.equal(registration.error(), '');
+  assert.equal(requests[1].endpoint, 'register');
+  assert.deepEqual(Object.keys(requests[1].body), ['name', 'email']);
+  registration.setResend(true);
+  registration.submit();
+  assert.equal(requests[2].endpoint, 'resend-confirmation');
+  assert.deepEqual(Object.keys(requests[2].body), ['email']);
+
+  const fragment = 'a'.repeat(43);
+  const replaced = [];
+  const activation = new EmailActivationComponent(formBuilder, { snapshot: { fragment } }, {
+    replaceState: route => replaced.push(route),
+  }, sessionAuth);
+  assert.deepEqual(replaced, ['/confirmar-email']);
+  activation.form.setValue({ password: 'synthetic-password', confirmation: 'different' });
+  activation.submit();
+  assert.equal(requests.length, 3);
+  activation.form.patchValue({ confirmation: 'synthetic-password' });
+  result = rx.throwError(() => failure(503));
+  activation.submit();
+  assert.equal(activation.error(), errors.httpErrorMessage(failure(503)));
+  const inFlight = new rx.Subject();
+  result = inFlight;
+  activation.submit();
+  activation.submit();
+  assert.equal(requests.length, 5);
+  assert.equal(requests.at(-1).endpoint, 'activate');
+  assert.equal(requests.at(-1).body.token, fragment);
+  inFlight.next(null);
+  inFlight.complete();
+  assert.equal(activation.loading(), false);
+  assert.equal(activation.activated(), true);
+  assert.equal(activation.form.controls.password.value, '');
+  assert.equal(sessionAuth.token, null);
+  assert.equal(sessionAuth.user(), null);
+  const expired = new EmailActivationComponent(formBuilder, { snapshot: { fragment } }, {
+    replaceState() {},
+  }, sessionAuth);
+  expired.form.setValue({ password: 'synthetic-password', confirmation: 'synthetic-password' });
+  result = rx.throwError(() => failure(400));
+  expired.submit();
+  assert.equal(expired.invalidLink(), true);
+  sessionAuth.login(syntheticUser.email, 'synthetic-password').subscribe();
+  assert.equal(sessionAuth.user(), syntheticUser);
+  assert.equal(sessionAuth.token, session.token);
+  sessionAuth.logout();
+  assert.equal(sessionAuth.user(), null);
+  assert.equal(sessionAuth.token, null);
+  assert.equal(consoleCalls.length, 0, 'Auth flows must not print session or activation data');
+  console.log('PASS signup, resend and activation UI: generic feedback, no automatic session, fragment handling and console.');
 
   const details = { id: 1, name: 'Local', genres: [] };
   const episodes = [{ id: 10, season: 1, number: 1, name: 'Episode' }];

@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -31,10 +30,11 @@ internal static class RegistrationIntegrationChecks
             Check(db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite", "Only isolated SQLite may run.");
             await db.Database.EnsureCreatedAsync(); // Empty in-memory database only; no migrations.
         }
+        string? publicBody = null;
         var count = 0;
         var successes = 0;
         (int Commands, int Saves, int Hashes) Snapshot() => (factory.Database.Commands, factory.Database.Saves, factory.Hasher.HashCalls);
-        string Json(string? name = "Ana", string? email = "ana@example.com", string? password = "password") => JsonSerializer.Serialize(new { name, email, password });
+        string Json(string? name = "Ana", string? email = "ana@example.com") => JsonSerializer.Serialize(new { name, email });
 
         async Task Reject(string label, string json, HttpStatusCode expected = HttpStatusCode.BadRequest,
             string contentType = "application/json", bool streaming = false, string? field = null)
@@ -53,42 +53,39 @@ internal static class RegistrationIntegrationChecks
             count++;
         }
 
-        async Task<string> Create(string name = "Ana", string password = "password", string? suppliedEmail = null, bool streaming = false, int padding = 0)
+        async Task<string> Create(string name = "Ana", string? suppliedEmail = null, bool streaming = false, int padding = 0)
         {
             var email = suppliedEmail ?? $"fixture{successes}@example.com";
-            var json = Json(name, email, password);
+            var json = Json(name, email);
             json += new string(' ', padding == 0 ? 0 : padding - Encoding.UTF8.GetByteCount(json));
             var before = Snapshot();
             using HttpContent content = streaming ? new FragmentedContent(Encoding.UTF8.GetBytes(json)) : new StringContent(json, Encoding.UTF8, "application/json");
             if (streaming) content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             using var response = await client.PostAsync("/api/auth/register", content);
-            Check(response.StatusCode == HttpStatusCode.Created, $"Valid registration: expected 201, got {(int)response.StatusCode}.");
+            Check(response.StatusCode == HttpStatusCode.Accepted, $"Valid registration: expected 201, got {(int)response.StatusCode}.");
             var after = Snapshot();
-            Check(after.Commands > before.Commands && after.Saves == before.Saves + 1 && after.Hashes == before.Hashes + 1,
-                "Real registration must query, hash once and save once.");
-            Check(response.Headers.Location?.ToString() == "/api/auth/me", "Location changed.");
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            var root = document.RootElement;
-            Check(root.EnumerateObject().Select(p => p.Name).Order().SequenceEqual(new[] { "expiresAtUtc", "token", "user" }), "AuthResponse JSON changed.");
-            Check(root.GetProperty("user").EnumerateObject().Select(p => p.Name).Order().SequenceEqual(new[] { "avatarUrl", "email", "id", "name" }), "UserResponse JSON changed.");
-            var auth = root.Deserialize<AuthResponse>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-            Check(auth.Token.Split('.').Length == 3 && auth.ExpiresAtUtc > DateTime.UtcNow && auth.User.AvatarUrl is null, "Actual JWT/expiry/avatar response invalid.");
+            Check(after.Commands > before.Commands && after.Saves == before.Saves + 1 && after.Hashes == before.Hashes,
+                "Real registration must query and save once, without hashing.");
+            Check(response.Headers.Location is null && response.Headers.CacheControl?.NoStore == true &&
+                !response.Headers.Contains("Set-Cookie"), "Public response headers changed.");
+            publicBody = await response.Content.ReadAsStringAsync();
+            using var document = JsonDocument.Parse(publicBody);
+            Check(document.RootElement.EnumerateObject().Select(p => p.Name).SequenceEqual(new[] { "message" }),
+                "The public response must contain only the generic message.");
             using var scope = factory.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var stored = await db.Users.AsNoTracking().SingleAsync(u => u.Email == email.Trim().ToLowerInvariant());
-            Check(stored.Name == name.Trim() && auth.User.Name == stored.Name && auth.User.Email == stored.Email && auth.User.Id == stored.Id, "Normalization/persisted response changed.");
-            Check(factory.Hasher.VerifyHashedPassword(stored, stored.PasswordHash, password) != PasswordVerificationResult.Failed,
-                "Exact supplied password must verify against the stored ASP.NET Core hash.");
-            if (password != password.Trim())
-                Check(factory.Hasher.VerifyHashedPassword(stored, stored.PasswordHash, password.Trim()) == PasswordVerificationResult.Failed, "Password was silently trimmed.");
+            Check(stored.Name == name.Trim() && stored.PasswordHash == "" &&
+                stored.EmailVerificationState == SeenIt.Api.Domain.EmailVerificationState.PendingVerification &&
+                stored.EmailVerifiedAtUtc is null, "Pending registration state changed.");
             successes++;
             count++;
             return email.Trim().ToLowerInvariant();
         }
 
-        foreach (var field in new[] { "name", "email", "password" })
+        foreach (var field in new[] { "name", "email" })
         {
-            var values = new Dictionary<string, object?> { ["name"] = "Ana", ["email"] = "ana@example.com", ["password"] = "password" };
+            var values = new Dictionary<string, object?> { ["name"] = "Ana", ["email"] = "ana@example.com" };
             values.Remove(field);
             await Reject($"missing {field}", JsonSerializer.Serialize(values), field: field);
             foreach (var invalid in new object?[] { null, "", "   ", 123, true, new[] { "text" }, new { text = "value" } })
@@ -106,10 +103,6 @@ internal static class RegistrationIntegrationChecks
         await Reject("name 121", Json(name: new string('a', 121)), field: "name");
         var email200 = new string('a', 64) + "@" + new string('b', 63) + "." + new string('c', 63) + ".example";
         await Reject("email 201", Json(email: email200 + "x"), field: "email");
-        await Reject("password 7", Json(password: new string('p', 7)), field: "password");
-        await Reject("password 129", Json(password: new string('p', 129)), field: "password");
-        await Reject("password whitespace 8", Json(password: new string(' ', 8)), field: "password");
-        await Reject("password whitespace 128", Json(password: new string(' ', 128)), field: "password");
         foreach (var json in new[] { "", "{", "null", "[]", "123", "{}", "{\"name\":", "{\"name\":\"Ana\",}", "{\"name\":\"\\uD800\",\"email\":\"ana@example.com\",\"password\":\"password\"}" })
             await Reject("malformed/missing JSON", json);
         await Reject("wrong media type", Json(), HttpStatusCode.UnsupportedMediaType, contentType: "text/plain");
@@ -121,9 +114,7 @@ internal static class RegistrationIntegrationChecks
         foreach (var name in new[] { "João da Conceição", "D'Ávila", "Anne-Marie", "李 明", "أمل", "Jose\u0301", "Ana\u0001Silva\u001f\u007f", new string('a', 120) })
             await Create(name);
         await Create(suppliedEmail: email200);
-        await Create(password: new string('p', 128));
-        await Create(password: "pass\0word"); // Only the hash is persisted, not raw password text.
-        await Create("  Ana Silva  ", "  correct horse  ", "  NORMALIZED@EXAMPLE.COM  ");
+        await Create("  Ana Silva  ", "  NORMALIZED@EXAMPLE.COM  ");
         await Create(streaming: true);
         await Create(padding: RegisterRequest.MaxBodyBytes);
         await Create(streaming: true, padding: RegisterRequest.MaxBodyBytes);
@@ -132,9 +123,10 @@ internal static class RegistrationIntegrationChecks
         var beforeDuplicate = Snapshot();
         using (var response = await client.PostAsync("/api/auth/register", new StringContent(Json(email: duplicateEmail.ToUpperInvariant()), Encoding.UTF8, "application/json")))
         {
-            Check(response.StatusCode == HttpStatusCode.Conflict, "Duplicate email must remain 409.");
-            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            Check(body.RootElement.GetProperty("message").GetString() == "Já existe uma conta com este e-mail.", "Duplicate email response changed.");
+            Check(response.StatusCode == HttpStatusCode.Accepted && response.Headers.CacheControl?.NoStore == true &&
+                response.Headers.Location is null && !response.Headers.Contains("Set-Cookie"),
+                "Duplicate public response headers/status changed.");
+            Check(await response.Content.ReadAsStringAsync() == publicBody, "New and duplicate bodies must match.");
             Check(factory.Database.Commands > beforeDuplicate.Commands && factory.Database.Saves == beforeDuplicate.Saves && factory.Hasher.HashCalls == beforeDuplicate.Hashes,
                 "Duplicate email must query but not hash or save.");
             count++;

@@ -8,12 +8,25 @@
   </div>
   <div class="auth-panel">
     <form (ngSubmit)="submit()" [formGroup]="form">
-      <div><p class="eyebrow">Sua conta SeenIt</p><h2>Crie seu perfil</h2></div>
-      <label>Nome<input formControlName="name" placeholder="Como quer ser chamado?" autocomplete="name"></label>
-      <label>E-mail<input type="email" formControlName="email" placeholder="voce@email.com" autocomplete="email"></label>
-      <label>Senha<input type="password" formControlName="password" placeholder="Mínimo de 8 caracteres" autocomplete="new-password"></label>
-      @if (error()) { <p class="form-error" role="alert">{{ error() }}</p> }
-      <button class="primary-button" type="submit" [disabled]="loading()">{{ loading() ? 'Criando...' : 'Criar conta' }}</button>
+      <div>
+        <p class="eyebrow">Sua conta SeenIt</p>
+        <h2>{{ resend() ? 'Reenviar confirmação' : 'Crie seu perfil' }}</h2>
+      </div>
+      @if (submitted()) {
+        <p role="status">Se a solicitação puder ser atendida, você receberá um e-mail de confirmação. Verifique sua caixa de entrada e a pasta de spam.</p>
+      } @else {
+        @if (!resend()) {
+          <label>Nome<input formControlName="name" autocomplete="name" maxlength="120"></label>
+        }
+        <label>E-mail<input type="email" formControlName="email" autocomplete="email" maxlength="200"></label>
+        @if (error()) { <p class="form-error" role="alert">{{ error() }}</p> }
+        <button class="primary-button" type="submit" [disabled]="loading()">
+          {{ loading() ? 'Solicitando…' : resend() ? 'Reenviar link' : 'Solicitar cadastro' }}
+        </button>
+      }
+      <button class="primary-button" type="button" [disabled]="loading()" (click)="setResend(!resend())">
+        {{ resend() ? 'Voltar ao cadastro' : 'Reenviar confirmação' }}
+      </button>
       <p class="auth-link">Já tem uma conta? <a routerLink="/login">Entrar</a></p>
     </form>
   </div>

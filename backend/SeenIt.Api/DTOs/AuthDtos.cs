@@ -4,8 +4,10 @@ namespace SeenIt.Api.DTOs;
 
 public sealed partial record RegisterRequest(
     [Required, MaxLength(120)] string? Name,
-    [Required, EmailAddress, MaxLength(200)] string? Email,
-    [Required, MinLength(8), MaxLength(128)] string? Password);
+    [Required, EmailAddress, MaxLength(200)] string? Email);
+
+public sealed record ResendConfirmationRequest(string? Email);
+public sealed record ActivateAccountRequest(string? Token, string? Password);
 
 public sealed record LoginRequest(
     [Required, EmailAddress] string Email,

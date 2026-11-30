@@ -31,4 +31,6 @@ bootstrapApplication(AppComponent, {
 
     MessageService,
   ],
-}).catch(console.error);
+}).catch(() => {
+  console.error("Erro ao inicializar o aplicativo.");
+});

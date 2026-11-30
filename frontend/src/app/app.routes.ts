@@ -18,6 +18,11 @@ export const routes: Routes = [
       ),
   },
   {
+    path: "confirmar-email",
+    loadComponent: () =>
+      import("./pages/email-activation/email-activation.component").then((m) => m.EmailActivationComponent),
+  },
+  {
     path: "perfil",
     loadComponent: () =>
       import("./pages/profile/profile.component").then(

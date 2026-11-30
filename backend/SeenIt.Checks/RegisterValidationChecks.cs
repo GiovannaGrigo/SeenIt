@@ -27,8 +27,7 @@ internal static class RegisterValidationChecks
         {
             handlerCalls++;
             accepted = request;
-            return Results.Created("/api/auth/me", new AuthResponse("fixture-token", DateTime.UnixEpoch,
-                new UserResponse(Guid.Empty, request.Name!, request.Email!, null)));
+            return Results.Accepted();
         }).AddEndpointFilter<RegisterValidationFilter>();
         await app.StartAsync();
         using var client = new HttpClient
@@ -48,26 +47,16 @@ internal static class RegisterValidationChecks
             using var response = await client.PostAsync("/api/auth/register", content);
             if (response.StatusCode != expected)
                 throw new InvalidOperationException($"{label}: expected {(int)expected}, got {(int)response.StatusCode}.");
-            if (handlerCalls != before + (expected == HttpStatusCode.Created ? 1 : 0))
+            if (handlerCalls != before + (expected == HttpStatusCode.Accepted ? 1 : 0))
                 throw new InvalidOperationException($"{label}: rejected input reached the DB/hash/write boundary.");
-            if (expected == HttpStatusCode.Created)
-            {
-                using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                var root = body.RootElement;
-                if (!root.EnumerateObject().Select(p => p.Name).Order().SequenceEqual(new[] { "expiresAtUtc", "token", "user" }) ||
-                    !root.GetProperty("user").EnumerateObject().Select(p => p.Name).Order()
-                        .SequenceEqual(new[] { "avatarUrl", "email", "id", "name" }) ||
-                    response.Headers.Location?.ToString() != "/api/auth/me")
-                    throw new InvalidOperationException($"{label}: success contract changed.");
-            }
             count++;
         }
-        string Json(string? name = "Ana", string? email = "ana@example.com", string? password = "password") =>
-            JsonSerializer.Serialize(new { name, email, password });
+        string Json(string? name = "Ana", string? email = "ana@example.com") =>
+            JsonSerializer.Serialize(new { name, email });
 
-        foreach (var field in new[] { "name", "email", "password" })
+        foreach (var field in new[] { "name", "email" })
         {
-            var values = new Dictionary<string, object?> { ["name"] = "Ana", ["email"] = "ana@example.com", ["password"] = "password" };
+            var values = new Dictionary<string, object?> { ["name"] = "Ana", ["email"] = "ana@example.com" };
             values.Remove(field);
             await Expect($"missing {field}", JsonSerializer.Serialize(values), HttpStatusCode.BadRequest);
             foreach (var invalid in new object?[] { null, "", "   ", 123, true, new[] { "value" }, new { value = "text" } })
@@ -76,17 +65,12 @@ internal static class RegisterValidationChecks
                 await Expect($"invalid {field} ({invalid?.GetType().Name ?? "null"})", JsonSerializer.Serialize(values), HttpStatusCode.BadRequest);
             }
         }
-        await Expect("name 120", Json(name: new string('a', 120)), HttpStatusCode.Created);
+        await Expect("name 120", Json(name: new string('a', 120)), HttpStatusCode.Accepted);
         await Expect("name 121", Json(name: new string('a', 121)), HttpStatusCode.BadRequest);
         var email200 = new string('a', 64) + "@" + new string('b', 63) + "." + new string('c', 63) + ".example";
         if (email200.Length != 200) throw new InvalidOperationException("Email boundary fixture must be 200 characters.");
-        await Expect("email 200", Json(email: email200), HttpStatusCode.Created);
+        await Expect("email 200", Json(email: email200), HttpStatusCode.Accepted);
         await Expect("email 201", Json(email: email200 + "x"), HttpStatusCode.BadRequest);
-        foreach (var size in new[] { 7, 8, 128, 129 })
-            await Expect($"password {size}", Json(password: new string('p', size)),
-                size is 8 or 128 ? HttpStatusCode.Created : HttpStatusCode.BadRequest);
-        foreach (var password in new[] { "        ", new string(' ', 128), "\t\r\n     ", "\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0" })
-            await Expect("whitespace password", Json(password: password), HttpStatusCode.BadRequest);
         foreach (var email in new[] { "invalid", "a@", "@example.com", "a@@example.com", "a b@example.com",
             "Ana <ana@example.com>", "<ana@example.com>", "ana@example.com (Ana)", "a@example.com,b@example.com",
             "\"ana\"@example.com", "a@localhost", "a@-example.com", "a@example..com", ".a@example.com", "a..b@example.com", "a@example.com\r\nBcc: b@example.com" })
@@ -96,18 +80,17 @@ internal static class RegisterValidationChecks
         await Expect("content type", Json(), HttpStatusCode.UnsupportedMediaType, contentType: "text/plain");
         var valid = Json();
         var exact = valid + new string(' ', RegisterRequest.MaxBodyBytes - Encoding.UTF8.GetByteCount(valid));
-        await Expect("exact body limit", exact, HttpStatusCode.Created);
+        await Expect("exact body limit", exact, HttpStatusCode.Accepted);
         await Expect("body limit + 1", exact + " ", HttpStatusCode.RequestEntityTooLarge);
         await Expect("chunked body limit + 1", exact + " ", HttpStatusCode.RequestEntityTooLarge, chunked: true);
-        await Expect("chunked valid", Json(), HttpStatusCode.Created, chunked: true);
-        const string passwordUnchanged = "  correct horse  ";
-        await Expect("normalized valid", Json("  Ana Silva  ", "  ANA+tag@EXAMPLE.COM  ", passwordUnchanged), HttpStatusCode.Created);
-        if (accepted is not { Name: "Ana Silva", Email: "ana+tag@example.com", Password: passwordUnchanged })
-            throw new InvalidOperationException("Identifier normalization/password preservation failed.");
+        await Expect("chunked valid", Json(), HttpStatusCode.Accepted, chunked: true);
+        await Expect("normalized valid", Json("  Ana Silva  ", "  ANA+tag@EXAMPLE.COM  "), HttpStatusCode.Accepted);
+        if (accepted is not { Name: "Ana Silva", Email: "ana+tag@example.com" })
+            throw new InvalidOperationException("Identifier normalization failed.");
         foreach (var name in new[] { "Ana\0Silva", "\0Ana", "Ana\0" })
             await Expect("NUL in name", Json(name: name), HttpStatusCode.BadRequest);
         foreach (var name in new[] { "João da Conceição", "D'Ávila", "Anne-Marie" })
-            await Expect("legitimate name", Json(name: name), HttpStatusCode.Created);
+            await Expect("legitimate name", Json(name: name), HttpStatusCode.Accepted);
         await app.StopAsync();
         Console.WriteLine($"Register validation checks passed: {count} HTTP cases; rejected bodies never reached the DB/hash/write continuation.");
     }

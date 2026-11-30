@@ -205,8 +205,8 @@ export class LibraryComponent implements OnInit {
         );
       },
 
-      error: (error) => {
-        console.error("Erro ao alterar o status:", error);
+      error: () => {
+        console.error("Erro ao alterar o status.");
       },
     });
   }
@@ -232,7 +232,7 @@ export class LibraryComponent implements OnInit {
             'Favoritos atualizados',
           );
         },
-        error: (error) => console.error('Erro ao atualizar favoritos:', error),
+        error: () => console.error('Erro ao atualizar favoritos.'),
       });
   }
 
