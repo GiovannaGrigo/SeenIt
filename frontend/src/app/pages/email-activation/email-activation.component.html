@@ -1,0 +1,36 @@
+<section class="auth-page">
+  <div class="auth-copy">
+    <a class="auth-brand" routerLink="/"><span class="auth-brand-mark">S</span> SeenIt</a>
+    <h1>Ative sua conta</h1>
+  </div>
+  <div class="auth-panel">
+    @if (activated()) {
+      <div>
+        <p role="status">Sua conta está ativa. Entre com seu e-mail e a senha que você definiu.</p>
+        <p class="auth-link"><a routerLink="/login">Ir para o login</a></p>
+      </div>
+    } @else if (invalidLink()) {
+      <div>
+        <p role="alert">Este link é inválido ou expirou.</p>
+        <p class="auth-link"><a routerLink="/cadastro" [queryParams]="{ reenviar: '1' }">Solicitar outro link</a></p>
+      </div>
+    } @else {
+      <form (ngSubmit)="submit()" [formGroup]="form">
+        <h2>Defina sua senha</h2>
+        <label>
+          Senha
+          <input type="password" formControlName="password" autocomplete="new-password" maxlength="128" aria-describedby="password-hint">
+        </label>
+        <p id="password-hint">Use de 8 a 128 caracteres.</p>
+        <label>
+          Repita a senha
+          <input type="password" formControlName="confirmation" autocomplete="new-password" maxlength="128">
+        </label>
+        @if (error()) { <p class="form-error" role="alert">{{ error() }}</p> }
+        <button class="primary-button" type="submit" [disabled]="loading()">
+          {{ loading() ? 'Ativando…' : 'Ativar conta' }}
+        </button>
+      </form>
+    }
+  </div>
+</section>

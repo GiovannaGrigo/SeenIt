@@ -55,8 +55,8 @@ export class LoginComponent {
                 console.error("O Angular cancelou a navegação.");
               }
             })
-            .catch((error) => {
-              console.error("Erro ao navegar:", error);
+            .catch(() => {
+              console.error("Erro ao navegar após o login.");
               this.error.set(
                 "Login realizado, mas ocorreu um erro ao abrir sua lista.",
               );

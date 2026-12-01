@@ -21,9 +21,9 @@ internal static class RateLimitingChecks
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
         using (var scope = factory.Services.CreateScope())
             await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
-        object Registration(string email) => new { name = "Local", email, password = "password" };
+        object Registration(string email) => new { name = "Local", email };
         for (var i = 0; i < 2; i++)
-            Check((await client.PostAsJsonAsync("/api/auth/register", Registration($"local{i}@example.com"))).StatusCode == HttpStatusCode.Created, "Within registration budget");
+            Check((await client.PostAsJsonAsync("/api/auth/register", Registration($"local{i}@example.com"))).StatusCode == HttpStatusCode.Accepted, "Within registration budget");
         var snapshot = (factory.Hasher.HashCalls, factory.Database.Saves, factory.Database.Commands);
         client.DefaultRequestHeaders.Add("X-Forwarded-For", "198.51.100.1");
         client.DefaultRequestHeaders.Add("Forwarded", "for=198.51.100.2");
@@ -32,6 +32,10 @@ internal static class RateLimitingChecks
         Check(snapshot == (factory.Hasher.HashCalls, factory.Database.Saves, factory.Database.Commands), "Rejected registration performed work");
         Check(rejected.Headers.RetryAfter?.Delta is { TotalSeconds: > 0 and <= 60 }, "Fixed window Retry-After");
         Check(await rejected.Content.ReadAsStringAsync() == "{\"message\":\"Muitas requisições. Tente novamente mais tarde.\"}", "Sanitized JSON");
+        for (var i = 0; i < 2; i++)
+            Check((await client.PostAsJsonAsync("/api/auth/resend-confirmation", new { email = $"local{i}@example.com" })).StatusCode == HttpStatusCode.Accepted, "Resend independent from register");
+        Check((await client.PostAsJsonAsync("/api/auth/resend-confirmation", new { email = "other@example.com" })).StatusCode == HttpStatusCode.TooManyRequests,
+            "Resend origin budget cannot be changed with untrusted proxy headers");
         for (var i = 0; i < 2; i++)
             Check((await client.PostAsJsonAsync("/api/auth/login", new { email = "invalid", password = "x" })).StatusCode == HttpStatusCode.Unauthorized, "Login independent from register");
         Check((await client.PostAsJsonAsync("/api/auth/login", new { email = "invalid", password = "x" })).StatusCode == HttpStatusCode.TooManyRequests, "Login exhausted");
@@ -62,21 +66,21 @@ internal static class RateLimitingChecks
         using var concurrentClient = concurrentFactory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
         using (var scope = concurrentFactory.Services.CreateScope())
             await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
-        using var gate = new ManualResetEventSlim();
-        concurrentFactory.Hasher.HashGate = gate;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        concurrentFactory.Confirmation.SendGate = gate;
         var pending = Task.Run(() => concurrentClient.PostAsJsonAsync("/api/auth/register", Registration("blocked@example.com")));
         try
         {
-            await concurrentFactory.Hasher.HashEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await concurrentFactory.Confirmation.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var excess = await concurrentClient.PostAsJsonAsync("/api/auth/register", Registration("excess@example.com")).WaitAsync(TimeSpan.FromSeconds(3));
             Check(excess.StatusCode == HttpStatusCode.TooManyRequests, "Concurrency rejects immediately without queue");
             Check(excess.Headers.RetryAfter is null, "Concurrency has no reliable retry interval");
-            Check(concurrentFactory.Hasher.HashCalls == 1 && concurrentFactory.Database.Saves == 0, "Concurrency rejection did not hash or save");
-            Check((await concurrentClient.GetAsync("/health")).StatusCode == HttpStatusCode.OK, "Health during blocked hash");
+            Check(concurrentFactory.Hasher.HashCalls == 0 && concurrentFactory.Database.Saves == 1, "Concurrency rejection did not hash or save");
+            Check((await concurrentClient.GetAsync("/health")).StatusCode == HttpStatusCode.OK, "Health during blocked send");
         }
-        finally { gate.Set(); }
-        Check((await pending).StatusCode == HttpStatusCode.Created, "Concurrency lease completes");
-        Check((await concurrentClient.PostAsJsonAsync("/api/auth/register", Registration("released@example.com"))).StatusCode == HttpStatusCode.Created, "Concurrency permit released");
+        finally { gate.TrySetResult(); }
+        Check((await pending).StatusCode == HttpStatusCode.Accepted, "Concurrency lease completes");
+        Check((await concurrentClient.PostAsJsonAsync("/api/auth/register", Registration("released@example.com"))).StatusCode == HttpStatusCode.Accepted, "Concurrency permit released");
         await using var globalFactory = new RegistrationFactory { GlobalPerMinute = 2 };
         using var globalClient = globalFactory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
         for (var i = 0; i < 2; i++)

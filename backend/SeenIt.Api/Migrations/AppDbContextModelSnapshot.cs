@@ -67,6 +67,25 @@ namespace SeenIt.Api.Migrations
                     b.ToTable("EpisodiosAssistidos");
                 });
 
+            modelBuilder.Entity("SeenIt.Api.Domain.EmailConfirmation", b =>
+                {
+                    b.Property<string>("Hash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Hash");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("EmailConfirmations");
+                });
+
             modelBuilder.Entity("SeenIt.Api.Domain.EpisodioAssistidoSentimento", b =>
                 {
                     b.Property<Guid>("EpisodioAssistidoId")
@@ -98,6 +117,17 @@ namespace SeenIt.Api.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<int>("EmailVerificationState")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<DateTime?>("EmailVerifiedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastConfirmationAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(120)
@@ -112,7 +142,10 @@ namespace SeenIt.Api.Migrations
                     b.HasIndex("Email")
                         .IsUnique();
 
-                    b.ToTable("Users");
+                    b.ToTable("Users", t =>
+                        {
+                            t.HasCheckConstraint("CK_Users_EmailVerificationState", "(\"EmailVerificationState\" = 0 AND \"EmailVerifiedAtUtc\" IS NULL) OR\n(\"EmailVerificationState\" = 1 AND \"EmailVerifiedAtUtc\" IS NULL AND \"PasswordHash\" = '') OR\n(\"EmailVerificationState\" = 2 AND \"EmailVerifiedAtUtc\" IS NOT NULL AND \"PasswordHash\" <> '')");
+                        });
                 });
 
             modelBuilder.Entity("SeenIt.Api.Domain.UserSeries", b =>
@@ -172,6 +205,15 @@ namespace SeenIt.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("SeenIt.Api.Domain.EmailConfirmation", b =>
+                {
+                    b.HasOne("SeenIt.Api.Domain.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("SeenIt.Api.Domain.EpisodioAssistidoSentimento", b =>

@@ -14,6 +14,7 @@ using SeenIt.Api.DTOs;
 using SeenIt.Api.External;
 using SeenIt.Api.Services;
 using SeenIt.Api.Services.Avatars;
+using SeenIt.Api.Services.EmailVerification;
 using System.Text.Json.Serialization;
 using SeenIt.Api.Interfaces.Services;
 
@@ -94,6 +95,7 @@ if (proxyAddresses.Length > 0)
 }
 
 builder.Services.AddAbuseProtection(builder.Configuration);
+builder.AddEmailVerification();
 builder.Services.AddOpenApi();
 builder.Services.AddAvatarStorage(builder.Configuration, builder.Environment);
 builder.Services.AddDbContext<AppDbContext>(options =>
@@ -105,6 +107,7 @@ builder.Services.AddSingleton<CatalogCache>();
 builder.Services.AddScoped<WatchTimeService>();
 builder.Services.AddScoped<TokenService>();
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
+builder.Services.AddSingleton(new LoginPasswordWork());
 builder.Services.AddHttpClient<TvMazeClient>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["TvMaze:BaseUrl"]!);
@@ -179,31 +182,9 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous().
 
 var auth = app.MapGroup("/api/auth").WithTags("Autenticação");
 
-auth.MapPost("/register", async (
-    RegisterRequest request,
-    AppDbContext database,
-    IPasswordHasher<User> hasher,
-    TokenService tokens,
-    IAvatarStorageService avatarStorage,
-    HttpContext httpContext,
-    CancellationToken cancellationToken) =>
-{
-    // The registration filter validates and normalizes before this handler runs.
-    var email = request.Email!;
-    if (await database.Users.AnyAsync(x => x.Email == email, cancellationToken))
-        return Results.Conflict(new { message = "Já existe uma conta com este e-mail." });
+auth.MapEmailVerification();
 
-    var user = new User { Name = request.Name!, Email = email, PasswordHash = string.Empty };
-    user.PasswordHash = hasher.HashPassword(user, request.Password!);
-    database.Users.Add(user);
-    await database.SaveChangesAsync(cancellationToken);
-
-    var token = tokens.Create(user);
-    return Results.Created("/api/auth/me", new AuthResponse(
-        token.Token, token.ExpiresAtUtc, new UserResponse(user.Id, user.Name, user.Email, avatarStorage.GetPublicUrl(user.Id, user.AvatarFileName, httpContext.Request))));
-}).AddEndpointFilter<RegisterValidationFilter>().RequireRateLimiting(AbuseProtection.Register);
-
-auth.MapPost("/login", async (LoginRequest request, AppDbContext database, IPasswordHasher<User> hasher, TokenService tokens,
+auth.MapPost("/login", async (LoginRequest request, AppDbContext database, IPasswordHasher<User> hasher, LoginPasswordWork passwordWork, TokenService tokens,
     HttpContext httpContext, IAvatarStorageService avatarStorage, CancellationToken cancellationToken) =>
 {
     if (!MailAddress.TryCreate(request.Email, out _) ||
@@ -221,8 +202,10 @@ auth.MapPost("/login", async (LoginRequest request, AppDbContext database, IPass
         cancellationToken
     );
 
-    if (user is null)
+    if (user is null || user.EmailVerificationState is not (EmailVerificationState.Legacy or EmailVerificationState.Verified) ||
+        string.IsNullOrEmpty(user.PasswordHash))
     {
+        passwordWork.VerifyWithoutAccount(request.Password);
         return Results.Unauthorized();
     }
 
